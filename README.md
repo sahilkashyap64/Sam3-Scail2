@@ -50,6 +50,20 @@ confirm replacement to cancel it and start one new job. Each job keeps an
 immutable request snapshot under the project's `artifacts/scail-requests/`
 directory.
 
+The job panel keeps the final generation time visible:
+
+- While running: elapsed wall time, estimated total time, and estimated time
+  remaining.
+- When finished: actual total wall time, active processing time, and stalled
+  or waiting time.
+- After a page refresh or server restart: the latest saved generation timing
+  is restored from `data/jobs/`.
+
+The estimate uses completed SCAIL jobs with the same solver, preferring exact
+resolution/frame/step matches. A gap longer than 10 minutes between progress
+events is reported as stalled or waiting time. The large **Generation completed
+in** value is the end-to-end wall time for producing the final video.
+
 The first prompt for a role may use a box, text, or clicks. Later corrections
 must use clicks. Positive clicks mean “include this.” Negative clicks mean
 “exclude this.”
