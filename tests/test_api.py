@@ -1,0 +1,99 @@
+import tempfile
+import unittest
+import warnings
+from pathlib import Path
+
+import numpy as np
+
+warnings.filterwarnings("ignore", message="Using `httpx` with `starlette.testclient` is deprecated.*")
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from scail_pipeline.api import create_app
+from scail_pipeline.config import Settings
+from scail_pipeline.media import encode_mask_video
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tempdir.name)
+        self.settings = Settings(data_root=self.root / "projects")
+        self.app = create_app(self.settings)
+        self.client_context = TestClient(self.app)
+        self.client = self.client_context.__enter__()
+        self.reference = self.root / "reference.png"
+        Image.new("RGB", (64, 32), "navy").save(self.reference)
+        frames = self.root / "video-frames"
+        frames.mkdir()
+        for index in range(2):
+            Image.new("RGB", (64, 32), (20 + index, 30, 40)).save(frames / f"{index:06d}.png")
+        self.video = self.root / "video.mp4"
+        encode_mask_video(frames, 8.0, self.video)
+
+    def tearDown(self):
+        self.client_context.__exit__(None, None, None)
+        self.tempdir.cleanup()
+
+    def create_project(self, mode="single"):
+        response = self.client.post("/api/projects", json={"name": "BJJ", "mode": mode})
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def test_create_upload_annotate_and_fetch_frame(self):
+        project = self.create_project()
+        with self.reference.open("rb") as image:
+            response = self.client.post(
+                f"/api/projects/{project['id']}/reference", files={"file": ("anime.png", image, "image/png")}
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        with self.video.open("rb") as video:
+            response = self.client.post(
+                f"/api/projects/{project['id']}/video", files={"file": ("drive.mp4", video, "video/mp4")}
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["video_info"]["frame_count"], 2)
+
+        annotation = {
+            "role": "subject",
+            "target": "video",
+            "frame_index": 0,
+            "points": [[0.5, 0.5]],
+            "labels": [1],
+        }
+        response = self.client.post(f"/api/projects/{project['id']}/annotations", json=annotation)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["annotations"]), 1)
+
+        response = self.client.get(f"/api/projects/{project['id']}/frames/1")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["content-type"], "image/png")
+
+    def test_bad_annotation_returns_structured_error(self):
+        project = self.create_project(mode="two")
+        response = self.client.post(
+            f"/api/projects/{project['id']}/annotations",
+            json={"role": "a", "target": "video", "frame_index": 0, "points": [[2, 0.5]], "labels": [1]},
+        )
+        self.assertEqual(response.status_code, 422)
+        payload = response.json()["detail"]
+        self.assertEqual(payload["code"], "invalid_annotation")
+
+    def test_unknown_role_is_rejected(self):
+        project = self.create_project()
+        response = self.client.post(
+            f"/api/projects/{project['id']}/annotations",
+            json={"role": "b", "target": "reference", "frame_index": 0, "box": [0.1, 0.1, 0.2, 0.2]},
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_list_projects_contains_created_project(self):
+        project = self.create_project()
+        response = self.client.get("/api/projects")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["id"] for item in response.json()], [project["id"]])
+
+
+if __name__ == "__main__":
+    unittest.main()
