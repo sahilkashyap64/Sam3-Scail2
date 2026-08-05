@@ -492,7 +492,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 404,
                 detail=_detail("generation_not_found", "no generation job was found"),
             )
-        return job_payload(records[-1])
+        active = [record for record in records if record.status not in {"succeeded", "failed", "cancelled"}]
+        succeeded = [record for record in records if record.status == "succeeded"]
+        selected = active[-1] if active else succeeded[-1] if succeeded else records[-1]
+        return job_payload(selected)
 
     @app.post("/api/projects/{project_id}/acknowledge-warnings")
     def acknowledge_warnings(project_id: str):

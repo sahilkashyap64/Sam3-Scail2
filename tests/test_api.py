@@ -167,6 +167,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.json()["id"], newer.id)
         self.assertIn("timing", response.json())
 
+    def test_latest_generation_prefers_success_over_newer_cancelled_duplicate(self):
+        project = self.create_project()
+        jobs = self.app.state.jobs
+        succeeded = jobs.submit(project["id"], "scail", [sys.executable, str(self.job_worker)])
+        self.wait_until(lambda: jobs.get(succeeded.id).status == "succeeded")
+        cancelled = jobs.submit(project["id"], "scail", [sys.executable, str(self.job_worker)])
+        jobs.cancel(cancelled.id)
+
+        response = self.client.get(f"/api/projects/{project['id']}/generations/latest")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["id"], succeeded.id)
+
     def test_generate_uses_completed_history_for_initial_estimate(self):
         project = self.create_project()
         jobs = self.app.state.jobs
