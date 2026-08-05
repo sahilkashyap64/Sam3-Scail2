@@ -13,6 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .models import JobRecord
+from .timing import calculate_timing
 
 
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
@@ -28,8 +29,41 @@ class JobManager:
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._lock = threading.RLock()
         self._closed = False
+        self._load_persisted()
         self._thread = threading.Thread(target=self._work, name="pipeline-jobs", daemon=True)
         self._thread.start()
+
+    def _load_persisted(self) -> None:
+        for metadata in sorted(self.root.glob("*/job.json")):
+            try:
+                job = JobRecord(**json.loads(metadata.read_text()))
+            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                continue
+            events: list[dict[str, object]] = []
+            event_path = metadata.parent / "events.ndjson"
+            if event_path.is_file():
+                try:
+                    for line in event_path.read_text().splitlines():
+                        try:
+                            event = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(event, dict):
+                            events.append(event)
+                except OSError:
+                    events = []
+            self._jobs[job.id] = job
+            self._events[job.id] = events
+            if job.status not in TERMINAL_STATES:
+                timestamps = [
+                    float(event["timestamp"])
+                    for event in events
+                    if isinstance(event.get("timestamp"), (int, float))
+                ]
+                job.status = "failed"
+                job.message = "interrupted by server restart"
+                job.finished_at = max(timestamps, default=job.started_at or job.created_at)
+                self._persist(job)
 
     def submit(
         self,
@@ -39,6 +73,7 @@ class JobManager:
         expected_artifact: str | Path | None = None,
         *,
         job_id: str | None = None,
+        initial_events: list[dict[str, object]] | None = None,
     ) -> JobRecord:
         if self._closed:
             raise RuntimeError("job manager is closed")
@@ -59,6 +94,8 @@ class JobManager:
             self._jobs[job.id] = job
             self._events[job.id] = []
             self._persist(job)
+            for event in initial_events or []:
+                self._append_event(job.id, event)
         self._queue.put(job.id)
         return copy.deepcopy(job)
 
@@ -83,6 +120,22 @@ class JobManager:
             key=lambda job: (0 if job.status == "running" else 1, job.created_at, job.id),
         )
 
+    def records(
+        self,
+        project_id: str | None = None,
+        kind: str | None = None,
+        statuses: set[str] | None = None,
+    ) -> list[JobRecord]:
+        with self._lock:
+            matches = [
+                copy.deepcopy(job)
+                for job in self._jobs.values()
+                if (project_id is None or job.project_id == project_id)
+                and (kind is None or job.kind == kind)
+                and (statuses is None or job.status in statuses)
+            ]
+        return sorted(matches, key=lambda job: (job.created_at, job.id))
+
     def events(self, job_id: str, after: int = 0) -> list[dict[str, object]]:
         with self._lock:
             if job_id not in self._events:
@@ -90,6 +143,20 @@ class JobManager:
             return copy.deepcopy(
                 [event for event in self._events[job_id] if int(event["sequence"]) > after]
             )
+
+    def timing(self, job_id: str, now: float | None = None) -> dict[str, object]:
+        with self._lock:
+            if job_id not in self._jobs:
+                raise KeyError(f"job not found: {job_id}")
+            job = copy.deepcopy(self._jobs[job_id])
+            events = copy.deepcopy(self._events[job_id])
+        return calculate_timing(job, events, now=now)
+
+    def append_event(self, job_id: str, event: dict[str, object]) -> dict[str, object]:
+        with self._lock:
+            if job_id not in self._events:
+                raise KeyError(f"job not found: {job_id}")
+            return copy.deepcopy(self._append_event(job_id, event))
 
     def cancel(self, job_id: str) -> JobRecord:
         with self._lock:
@@ -199,16 +266,17 @@ class JobManager:
             with self._lock:
                 self._processes.pop(job_id, None)
 
-    def _append_event(self, job_id: str, event: dict[str, object]) -> None:
+    def _append_event(self, job_id: str, event: dict[str, object]) -> dict[str, object]:
         events = self._events[job_id]
         payload = dict(event)
-        payload["sequence"] = len(events) + 1
+        payload["sequence"] = max((int(item.get("sequence", 0)) for item in events), default=0) + 1
         payload["timestamp"] = time.time()
         events.append(payload)
         directory = self.root / job_id
         directory.mkdir(parents=True, exist_ok=True)
         with (directory / "events.ndjson").open("a") as handle:
             handle.write(json.dumps(payload, sort_keys=True) + "\n")
+        return payload
 
     def _persist(self, job: JobRecord) -> None:
         directory = self.root / job.id
