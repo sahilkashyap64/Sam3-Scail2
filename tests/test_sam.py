@@ -3,11 +3,58 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
+
 from scail_pipeline.models import Annotation, Project
 from scail_pipeline.sam import build_sam_request, order_annotations, verify_sam_result
+from scail_pipeline.workers.sam3_worker import _initial_prompt, _seed_tracker_from_detection
+
+
+class FakePredictor:
+    def __init__(self):
+        self.requests = []
+
+    def handle_request(self, request):
+        self.requests.append(request)
+        if request["type"] == "reset_session":
+            return {"is_success": True}
+        mask = np.zeros((1, 4, 4), dtype=bool)
+        mask[0, 1:3, 1:3] = True
+        return {
+            "frame_index": request["frame_index"],
+            "outputs": {
+                "out_obj_ids": np.array([7]),
+                "out_binary_masks": mask,
+                "out_probs": np.array([0.9]),
+            },
+        }
 
 
 class SamProtocolTests(unittest.TestCase):
+    def test_empty_box_propagation_can_seed_tracker_from_detected_mask(self):
+        predictor = FakePredictor()
+        annotation = {"frame_index": 0, "box": [0.0, 0.0, 1.0, 1.0]}
+        detected_id, detected_response = _initial_prompt(
+            predictor,
+            "session",
+            annotation,
+            fixed_id=1,
+        )
+        object_id, _ = _seed_tracker_from_detection(
+            predictor,
+            "session",
+            annotation,
+            detected_id,
+            detected_response["outputs"],
+        )
+
+        self.assertEqual(object_id, 7)
+        self.assertEqual(len(predictor.requests), 2)
+        confirmation = predictor.requests[1]
+        self.assertEqual(confirmation["obj_id"], 7)
+        self.assertEqual(confirmation["point_labels"], [1])
+        self.assertEqual(len(confirmation["points"]), 1)
+
     def test_annotations_replay_by_frame_then_creation_order(self):
         annotations = [
             Annotation(role="a", target="video", frame_index=20, order=2, points=[[0.5, 0.5]], labels=[1]),

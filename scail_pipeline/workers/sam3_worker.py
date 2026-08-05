@@ -62,6 +62,43 @@ def _mask_and_score(outputs: dict[str, object], object_id: int) -> tuple[np.ndar
     return masks[index], score
 
 
+def _object_ids(outputs: dict[str, object]) -> list[int]:
+    return [int(value) for value in np.asarray(outputs.get("out_obj_ids", []), dtype=np.int64)]
+
+
+def _confirmation_point(outputs: dict[str, object], object_id: int) -> list[float]:
+    mask, _ = _mask_and_score(outputs, object_id)
+    if mask is None or not mask.any():
+        raise RuntimeError("SAM3 initial object has an empty mask")
+    coordinates = np.argwhere(mask)
+    center = coordinates.mean(axis=0)
+    row, column = coordinates[int(np.argmin(np.square(coordinates - center).sum(axis=1)))]
+    height, width = mask.shape
+    return [(float(column) + 0.5) / width, (float(row) + 0.5) / height]
+
+
+def _seed_tracker_from_detection(
+    predictor,
+    session_id: str,
+    annotation: dict[str, object],
+    object_id: int,
+    outputs: dict[str, object],
+):
+    points = annotation.get("points") or [_confirmation_point(outputs, object_id)]
+    labels = annotation.get("labels") or [1]
+    response = predictor.handle_request(
+        request={
+            "type": "add_prompt",
+            "session_id": session_id,
+            "frame_index": int(annotation["frame_index"]),
+            "points": points,
+            "point_labels": labels,
+            "obj_id": object_id,
+        }
+    )
+    return object_id, response
+
+
 def _initial_prompt(predictor, session_id: str, annotation: dict[str, object], fixed_id: int):
     text = str(annotation.get("text") or "") or None
     box = annotation.get("box")
@@ -78,18 +115,8 @@ def _initial_prompt(predictor, session_id: str, annotation: dict[str, object], f
             request["bounding_boxes"] = [box]
             request["bounding_box_labels"] = [1]
         response = predictor.handle_request(request=request)
-        object_id = _candidate_id(_outputs(response), annotation)
-        if points:
-            response = predictor.handle_request(
-                request={
-                    "type": "add_prompt",
-                    "session_id": session_id,
-                    "frame_index": int(annotation["frame_index"]),
-                    "points": points,
-                    "point_labels": labels,
-                    "obj_id": object_id,
-                }
-            )
+        outputs = _outputs(response)
+        object_id = _candidate_id(outputs, annotation)
         return object_id, response
     if not points:
         raise ValueError("initial annotation needs text, a box, or points")
@@ -131,8 +158,15 @@ def run(request: dict[str, object]) -> Path:
         session_id = started["session_id"]
         fixed_id = 2 if request["role"] == "b" else 1
         object_id, response = _initial_prompt(predictor, session_id, annotations[0], fixed_id)
+        initial_outputs = _outputs(response)
+        detector_outputs = initial_outputs
+        emit(
+            "progress",
+            progress=0.04,
+            message=f"selected object {object_id}; initial objects {_object_ids(initial_outputs)}",
+        )
         frame_outputs: dict[int, dict[str, object]] = {
-            int(response["frame_index"]): _outputs(response)
+            int(response["frame_index"]): initial_outputs
         }
         for annotation in annotations[1:]:
             if annotation.get("box") or annotation.get("text"):
@@ -178,8 +212,49 @@ def run(request: dict[str, object]) -> Path:
                 available_masks[index] = mask
                 frame_scores[index] = score
                 shape = mask.shape
+        if shape is None and request["target"] == "video" and (
+            annotations[0].get("box") or annotations[0].get("text")
+        ):
+            emit(
+                "progress",
+                progress=0.75,
+                message="detector track was empty; locking the selected mask and retrying",
+            )
+            object_id, response = _seed_tracker_from_detection(
+                predictor,
+                session_id,
+                annotations[0],
+                object_id,
+                detector_outputs,
+            )
+            frame_outputs = {int(response["frame_index"]): _outputs(response)}
+            for item in predictor.handle_stream_request(
+                request={
+                    "type": "propagate_in_video",
+                    "session_id": session_id,
+                    "propagation_direction": "both",
+                    "start_frame_index": int(annotations[0]["frame_index"]),
+                    "max_frame_num_to_track": expected_frames,
+                }
+            ):
+                index = int(item["frame_index"])
+                if 0 <= index < expected_frames:
+                    frame_outputs[index] = _outputs(item)
+            available_masks = {}
+            frame_scores = {}
+            for index, outputs in frame_outputs.items():
+                mask, score = _mask_and_score(outputs, object_id)
+                if mask is not None:
+                    available_masks[index] = mask
+                    frame_scores[index] = score
+                    shape = mask.shape
         if shape is None:
-            raise RuntimeError("selected SAM3 object has no masks")
+            observed_ids = sorted(
+                {value for outputs in frame_outputs.values() for value in _object_ids(outputs)}
+            )
+            raise RuntimeError(
+                f"selected SAM3 object {object_id} has no masks; observed objects {observed_ids}"
+            )
         known_frames = sorted(available_masks)
         for index in range(expected_frames):
             if index in frame_outputs:
