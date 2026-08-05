@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 from PIL import Image
 
@@ -406,8 +407,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(404, detail=_detail("artifact_missing", "artifact was not found"))
         return FileResponse(value)
 
+    static_dir = Path(__file__).parent / "static"
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
     @app.get("/")
     def root():
-        return {"name": "SAM3 → SCAIL-MLX", "status": "ready"}
+        return FileResponse(static_dir / "index.html", media_type="text/html")
 
     return app

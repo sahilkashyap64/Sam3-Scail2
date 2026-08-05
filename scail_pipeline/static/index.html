@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SAM3 → SCAIL-MLX</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <p class="eyebrow">LOCAL APPLE-SILICON PIPELINE</p>
+      <h1>SAM3 → SCAIL-MLX</h1>
+      <p class="sub">Make stable character masks. Check them. Generate the animation.</p>
+    </div>
+    <div id="runtime-status" class="status">Checking runtimes…</div>
+  </header>
+
+  <main>
+    <section class="panel" id="project-step">
+      <div class="step">1</div>
+      <div class="content">
+        <h2>Project and files</h2>
+        <div class="row">
+          <select id="project-select"><option value="">New project…</option></select>
+          <input id="project-name" placeholder="BJJ anime test">
+          <select id="mode-select"><option value="single">One subject</option><option value="two">Two fighters</option></select>
+          <button id="create-project">Create</button>
+        </div>
+        <div class="upload-grid">
+          <label>Anime reference image<input id="reference-upload" type="file" accept="image/*"></label>
+          <label>Original driving video<input id="video-upload" type="file" accept="video/*"></label>
+        </div>
+        <p id="media-info" class="muted">Create or open a project.</p>
+      </div>
+    </section>
+
+    <section class="panel disabled" id="annotation-step">
+      <div class="step">2</div>
+      <div class="content">
+        <h2>Select and track</h2>
+        <div class="toolbar">
+          <select id="target-select"><option value="reference">Reference image</option><option value="video">Driving video</option></select>
+          <select id="role-select"></select>
+          <label>Frame <input id="frame-index" type="number" min="0" value="0"></label>
+          <button class="tool active" data-tool="positive">+ Point</button>
+          <button class="tool" data-tool="negative">− Point</button>
+          <button class="tool" data-tool="box">Box</button>
+          <button id="undo-annotation" class="secondary">Undo</button>
+        </div>
+        <div class="row">
+          <input id="sam-text" placeholder="Optional SAM3 text, e.g. fighter in black gi">
+          <button id="text-prompt" class="secondary">Add text prompt</button>
+          <button id="track-button">Run / retrack selected role</button>
+        </div>
+        <div class="canvas-wrap"><canvas id="annotation-canvas" width="832" height="480"></canvas></div>
+        <p class="muted">Start with a box or positive click. Add negative clicks on wrong areas. Choose any bad video frame and correct it.</p>
+      </div>
+    </section>
+
+    <section class="panel disabled" id="mask-step">
+      <div class="step">3</div>
+      <div class="content">
+        <h2>Build and inspect masks</h2>
+        <div class="row">
+          <button id="compose-button">Compose masks</button>
+          <button id="preview-button" class="secondary">Build preview</button>
+          <button id="validate-button">Validate</button>
+        </div>
+        <video id="mask-preview" controls playsinline></video>
+        <div id="validation-results"></div>
+      </div>
+    </section>
+
+    <section class="panel disabled" id="generation-step">
+      <div class="step">4</div>
+      <div class="content">
+        <h2>Generate with SCAIL-MLX</h2>
+        <label>Prompt<textarea id="generation-prompt" rows="3">Two anime fighters performing Brazilian jiu-jitsu, consistent character designs, stable clothing, accurate grappling motion.</textarea></label>
+        <div class="settings-grid">
+          <label>Preset<select id="resolution-preset"><option value="832x480">832 × 480</option><option value="640x384">640 × 384</option><option value="480x832">480 × 832 portrait</option><option value="custom">Custom</option></select></label>
+          <label>Width<input id="target-width" type="number" step="32" value="832"></label>
+          <label>Height<input id="target-height" type="number" step="32" value="480"></label>
+          <label>Frames<input id="max-frames" type="number" min="1" value="65"></label>
+          <label>Solver<select id="solver"><option value="dpm++">DPM++</option><option value="unipc">UniPC</option></select></label>
+          <label>Steps<input id="steps" type="number" min="1" value="16"></label>
+          <label>Seed<input id="seed" type="number" value="42"></label>
+        </div>
+        <label class="check"><input id="acknowledge-warnings" type="checkbox"> I checked non-blocking mask warnings</label>
+        <div class="row">
+          <button id="show-command" class="secondary">Show command</button>
+          <button id="generate-button">Generate video</button>
+        </div>
+        <pre id="command-view"></pre>
+        <video id="output-video" controls playsinline></video>
+      </div>
+    </section>
+
+    <section class="panel console-panel">
+      <div class="step">●</div>
+      <div class="content">
+        <div class="row between"><h2>Job log</h2><button id="cancel-job" class="danger" disabled>Cancel</button></div>
+        <div class="progress"><span id="progress-bar"></span></div>
+        <pre id="job-log">Ready.</pre>
+      </div>
+    </section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
