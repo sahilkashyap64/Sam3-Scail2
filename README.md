@@ -44,6 +44,12 @@ Open <http://127.0.0.1:8000>.
 10. Choose output resolution, prompt, solver, steps, frames, and seed.
 11. Generate the video.
 
+If a SCAIL generation is already queued or running, **Generate video** shows
+that job's saved settings. Keep it to reconnect to its logs, or explicitly
+confirm replacement to cancel it and start one new job. Each job keeps an
+immutable request snapshot under the project's `artifacts/scail-requests/`
+directory.
+
 The first prompt for a role may use a box, text, or clicks. Later corrections
 must use clicks. Positive clicks mean “include this.” Negative clicks mean
 “exclude this.”
