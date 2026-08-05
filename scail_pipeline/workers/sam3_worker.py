@@ -116,6 +116,24 @@ def _initial_prompt(predictor, session_id: str, annotation: dict[str, object], f
             request["bounding_box_labels"] = [1]
         response = predictor.handle_request(request=request)
         outputs = _outputs(response)
+        ids = np.asarray(outputs.get("out_obj_ids", []), dtype=np.int64)
+        masks = np.asarray(outputs.get("out_binary_masks", []), dtype=bool)
+        if box and (not len(ids) or masks.ndim != 3):
+            fallback_text = text or "person"
+            emit(
+                "progress",
+                progress=0.03,
+                message=f"box detector found nothing; retrying with text '{fallback_text}'",
+            )
+            response = predictor.handle_request(
+                request={
+                    "type": "add_prompt",
+                    "session_id": session_id,
+                    "frame_index": int(annotation["frame_index"]),
+                    "text": fallback_text,
+                }
+            )
+            outputs = _outputs(response)
         object_id = _candidate_id(outputs, annotation)
         return object_id, response
     if not points:
