@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sam3-scail-pipeline"
+version = "0.1.0"
+description = "Local SAM3 mask preparation and SCAIL-MLX generation pipeline"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.30",
+  "numpy>=1.26",
+  "Pillow>=10",
+  "python-multipart>=0.0.9",
+]
+
+[project.scripts]
+sam3-scail = "scail_pipeline.cli:main"
+
+[tool.setuptools.package-data]
+scail_pipeline = ["static/*"]
+
