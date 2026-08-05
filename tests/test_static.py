@@ -21,6 +21,29 @@ class StaticUiTests(unittest.TestCase):
         for endpoint in ["/api/projects", "/annotations", "/sam/", "/compose/", "/validate", "/generate"]:
             self.assertIn(endpoint, script)
 
+    def test_generate_handles_active_job_confirmation_and_overwrite(self):
+        script = Path("scail_pipeline/static/app.js").read_text()
+        for token in [
+            "active_generation",
+            "active_job",
+            "formatGenerationSettings",
+            "window.confirm",
+            "overwrite=true",
+            "pollJob",
+            "target_w",
+            "target_h",
+            "max_frames",
+            "solver",
+            "steps",
+            "seed",
+            "guide_scale",
+            "shift",
+            "segment_len",
+            "segment_overlap",
+            "prompt",
+        ]:
+            self.assertIn(token, script)
+
 
 if __name__ == "__main__":
     unittest.main()

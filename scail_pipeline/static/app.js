@@ -7,7 +7,9 @@ async function api(path, options = {}) {
   const payload = type.includes("json") ? await response.json() : await response.text();
   if (!response.ok) {
     const detail = payload.detail || payload;
-    throw new Error(detail.message || JSON.stringify(detail));
+    const error = new Error(detail.message || JSON.stringify(detail));
+    error.detail = detail;
+    throw error;
   }
   return payload;
 }
@@ -176,7 +178,54 @@ async function validateMasks() {
 function generationPayload() { return { prompt: $("generation-prompt").value, target_w: Number($("target-width").value), target_h: Number($("target-height").value), max_frames: Number($("max-frames").value), solver: $("solver").value, steps: Number($("steps").value), seed: Number($("seed").value), guide_scale: 5, shift: 5, segment_len: 81, segment_overlap: 5 }; }
 async function saveGeneration() { setProject(await api(`/api/projects/${state.project.id}/generation`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(generationPayload()) })); }
 async function showCommand() { await saveGeneration(); const result = await api(`/api/projects/${state.project.id}/command`); $("command-view").textContent = result.command.map((part) => JSON.stringify(part)).join(" "); }
-async function generate() { await saveGeneration(); if ($("acknowledge-warnings").checked) await api(`/api/projects/${state.project.id}/acknowledge-warnings`, { method: "POST" }); const job = await api(`/api/projects/${state.project.id}/generate`, { method: "POST" }); pollJob(job.id); }
+
+function formatGenerationSettings(settings = {}) {
+  return [
+    `Prompt: ${settings.prompt ?? ""}`,
+    `Resolution: ${settings.target_w ?? "?"}×${settings.target_h ?? "?"}`,
+    `Frames: ${settings.max_frames ?? "?"}`,
+    `Solver: ${settings.solver ?? "?"}`,
+    `Steps: ${settings.steps ?? "?"}`,
+    `Seed: ${settings.seed ?? "?"}`,
+    `Guide scale: ${settings.guide_scale ?? "?"}`,
+    `Shift: ${settings.shift ?? "?"}`,
+    `Segment: ${settings.segment_len ?? "?"}, overlap ${settings.segment_overlap ?? "?"}`,
+  ].join("\n");
+}
+
+async function generate() {
+  const button = $("generate-button");
+  button.disabled = true;
+  try {
+    await saveGeneration();
+    if ($("acknowledge-warnings").checked) {
+      await api(`/api/projects/${state.project.id}/acknowledge-warnings`, { method: "POST" });
+    }
+    try {
+      const job = await api(`/api/projects/${state.project.id}/generate`, { method: "POST" });
+      pollJob(job.id);
+    } catch (error) {
+      if (error.detail?.code !== "active_generation") throw error;
+      const active = error.detail.details.active_job;
+      const summary = formatGenerationSettings(error.detail.details.settings);
+      log(`Active generation: ${active.status} (${(active.progress * 100).toFixed(1)}%)\n${summary}`, true);
+      const replace = window.confirm(
+        `A generation is already ${active.status}.\n\n${summary}\n\nCancel it and start a new generation?`
+      );
+      if (!replace) {
+        if (state.activeJob !== active.id) pollJob(active.id);
+        return;
+      }
+      const replacement = await api(
+        `/api/projects/${state.project.id}/generate?overwrite=true`,
+        { method: "POST" }
+      );
+      pollJob(replacement.id);
+    }
+  } finally {
+    button.disabled = false;
+  }
+}
 
 function guard(action) { return async (...args) => { try { await action(...args); } catch (error) { log(`ERROR: ${error.message}`); } }; }
 
