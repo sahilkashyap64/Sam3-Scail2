@@ -19,11 +19,13 @@ class Settings:
 
     def __post_init__(self) -> None:
         self.data_root = Path(self.data_root).expanduser().resolve()
+        for name in ("sam_python", "scail_python"):
+            # Keep the virtualenv symlink path. Resolving it selects the base
+            # interpreter and silently loses the environment's packages.
+            setattr(self, name, Path(getattr(self, name)).expanduser().absolute())
         for name in (
             "sam_repo",
-            "sam_python",
             "scail_repo",
-            "scail_python",
             "weights_dir",
             "tokenizer_dir",
         ):
@@ -47,4 +49,3 @@ class Settings:
             if env_name in os.environ:
                 values[field_name] = os.environ[env_name]
         return cls(**values)
-

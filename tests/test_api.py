@@ -94,6 +94,30 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([item["id"] for item in response.json()], [project["id"]])
 
+    def test_reference_correction_keeps_completed_video_masks(self):
+        created = self.create_project()
+        store = self.app.state.store
+        project = store.get(created["id"])
+        project.artifacts = {
+            "reference_role_subject": "old-reference-result",
+            "reference_mask": "old-reference-mask",
+            "video_role_subject": "keep-video-result",
+            "video_mask": "keep-video-mask",
+            "preview": "keep-preview",
+            "output": "old-output",
+        }
+        store.save(project)
+        response = self.client.post(
+            f"/api/projects/{created['id']}/annotations",
+            json={"role": "subject", "target": "reference", "frame_index": 0, "points": [[0.5, 0.5]], "labels": [1]},
+        )
+        artifacts = response.json()["artifacts"]
+        self.assertNotIn("reference_mask", artifacts)
+        self.assertNotIn("reference_role_subject", artifacts)
+        self.assertEqual(artifacts["video_mask"], "keep-video-mask")
+        self.assertEqual(artifacts["preview"], "keep-preview")
+        self.assertNotIn("output", artifacts)
+
 
 if __name__ == "__main__":
     unittest.main()

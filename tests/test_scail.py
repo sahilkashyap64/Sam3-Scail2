@@ -78,6 +78,11 @@ class ScailTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "solver"):
             build_scail_command(self.project, self.settings)
 
+    def test_invalid_temporal_frame_count_is_rejected(self):
+        self.project.generation.max_frames = 64
+        with self.assertRaisesRegex(ValueError, r"4n\+1"):
+            build_scail_command(self.project, self.settings)
+
     def test_verify_generated_video_rejects_missing_output(self):
         with self.assertRaises(FileNotFoundError):
             verify_generated_video(Path(self.tempdir.name) / "missing.mp4")

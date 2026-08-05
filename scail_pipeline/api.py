@@ -21,7 +21,7 @@ from .models import Annotation, GenerationSettings, Project
 from .sam import build_sam_request, verify_sam_result, write_sam_request
 from .scail import build_scail_command, value_after, write_scail_request
 from .store import ProjectStore
-from .validation import validate_project
+from .validation import clamp_temporal_frames, validate_project
 
 
 class ProjectCreate(BaseModel):
@@ -200,8 +200,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             updated = store.ingest_file(project.id, kind, upload)
             if kind == "video":
                 updated.video_info = probe_video(updated.video_path, settings.ffprobe)
-                if updated.generation.max_frames > updated.video_info.frame_count:
-                    updated.generation.max_frames = updated.video_info.frame_count
+                updated.generation.max_frames = clamp_temporal_frames(
+                    updated.generation.max_frames, updated.video_info.frame_count
+                )
                 store.save(updated)
             return updated
         except Exception as error:
@@ -251,10 +252,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         annotation.order = max((item.order for item in project.annotations), default=-1) + 1
         project.annotations.append(annotation)
         prefix = f"{annotation.target}_role_{annotation.role}"
+        invalidated = {prefix, "validation", "output"}
+        if annotation.target == "reference":
+            invalidated.add("reference_mask")
+        else:
+            invalidated.update({"video_mask", "video_mask_frames", "preview"})
         project.artifacts = {
             key: value
             for key, value in project.artifacts.items()
-            if key != prefix and key not in {"reference_mask", "video_mask", "preview", "validation", "output"}
+            if key not in invalidated
         }
         return _project_dict(store.save(project))
 
@@ -274,6 +280,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             project.generation = GenerationSettings(**payload.model_dump())
             if project.generation.target_w % 32 or project.generation.target_h % 32:
                 raise ValueError("target dimensions must be multiples of 32")
+            if (project.generation.max_frames - 1) % 4:
+                raise ValueError("maximum frames must be 1 plus a multiple of 4")
         except ValueError as error:
             raise HTTPException(422, detail=_detail("invalid_generation", str(error))) from error
         project.artifacts.pop("output", None)

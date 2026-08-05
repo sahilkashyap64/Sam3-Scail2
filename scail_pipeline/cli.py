@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from dataclasses import asdict
@@ -15,15 +16,15 @@ from .models import Annotation
 from .sam import build_sam_request, verify_sam_result, write_sam_request
 from .scail import build_scail_command, value_after, verify_generated_video, write_scail_request
 from .store import ProjectStore
-from .validation import validate_project
+from .validation import clamp_temporal_frames, validate_project
 
 
 def _output(value: object, as_json: bool) -> None:
+    if hasattr(value, "to_dict"):
+        value = value.to_dict()
+    elif hasattr(value, "__dataclass_fields__"):
+        value = asdict(value)
     if as_json:
-        if hasattr(value, "to_dict"):
-            value = value.to_dict()
-        elif hasattr(value, "__dataclass_fields__"):
-            value = asdict(value)
         print(json.dumps(value, indent=2, sort_keys=True))
     elif isinstance(value, str):
         print(value)
@@ -139,6 +140,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
 
+    sub.add_parser("doctor", help="check configured runtimes and media tools")
+
     create = sub.add_parser("create", help="create a project")
     create.add_argument("name")
     create.add_argument("--mode", choices=["single", "two"], default="single")
@@ -147,6 +150,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     inspect = sub.add_parser("inspect", help="show project metadata")
     inspect.add_argument("project_id")
+
+    configure = sub.add_parser("configure", help="update SCAIL generation settings")
+    configure.add_argument("project_id")
+    configure.add_argument("--prompt")
+    configure.add_argument("--width", type=int)
+    configure.add_argument("--height", type=int)
+    configure.add_argument("--frames", type=int)
+    configure.add_argument("--solver", choices=["dpm++", "unipc"])
+    configure.add_argument("--steps", type=int)
+    configure.add_argument("--seed", type=int)
+    configure.add_argument("--guide-scale", type=float)
+    configure.add_argument("--shift", type=float)
+    configure.add_argument("--segment-len", type=int)
+    configure.add_argument("--segment-overlap", type=int)
 
     frame = sub.add_parser("frame", help="extract one driving-video frame")
     frame.add_argument("project_id")
@@ -203,18 +220,61 @@ def main(argv: list[str] | None = None) -> int:
 
             uvicorn.run(create_app(settings), host=args.host, port=args.port)
             return 0
-        if args.command_name == "create":
+        if args.command_name == "doctor":
+            checks = {
+                "sam_repo": settings.sam_repo.is_dir(),
+                "sam_python": settings.sam_python.is_file(),
+                "scail_repo": settings.scail_repo.is_dir(),
+                "scail_python": settings.scail_python.is_file(),
+                "weights": settings.weights_dir.is_dir(),
+                "tokenizer": settings.tokenizer_dir.is_dir(),
+                "ffmpeg": bool(shutil.which(settings.ffmpeg)),
+                "ffprobe": bool(shutil.which(settings.ffprobe)),
+            }
+            result = {"status": "ready" if all(checks.values()) else "incomplete", **checks}
+        elif args.command_name == "create":
             project = store.create(args.name, args.mode)
             if args.reference:
                 project = store.ingest_file(project.id, "reference", args.reference)
             if args.video:
                 project = store.ingest_file(project.id, "video", args.video)
                 project.video_info = probe_video(project.video_path, settings.ffprobe)
-                project.generation.max_frames = min(project.generation.max_frames, project.video_info.frame_count)
+                project.generation.max_frames = clamp_temporal_frames(
+                    project.generation.max_frames, project.video_info.frame_count
+                )
                 store.save(project)
             result: Any = project
         elif args.command_name == "inspect":
             result = store.get(args.project_id)
+        elif args.command_name == "configure":
+            project = store.get(args.project_id)
+            updates = {
+                "prompt": args.prompt,
+                "target_w": args.width,
+                "target_h": args.height,
+                "max_frames": args.frames,
+                "solver": args.solver,
+                "steps": args.steps,
+                "seed": args.seed,
+                "guide_scale": args.guide_scale,
+                "shift": args.shift,
+                "segment_len": args.segment_len,
+                "segment_overlap": args.segment_overlap,
+            }
+            for name, value in updates.items():
+                if value is not None:
+                    setattr(project.generation, name, value)
+            if project.generation.target_w <= 0 or project.generation.target_h <= 0:
+                raise ValueError("target dimensions must be positive")
+            if project.generation.target_w % 32 or project.generation.target_h % 32:
+                raise ValueError("target dimensions must be multiples of 32")
+            if project.generation.max_frames < 1 or (project.generation.max_frames - 1) % 4:
+                raise ValueError("maximum frames must be 1 plus a multiple of 4")
+            if project.generation.steps < 1:
+                raise ValueError("steps must be positive")
+            project.artifacts.pop("validation", None)
+            project.artifacts.pop("output", None)
+            result = store.save(project)
         elif args.command_name == "frame":
             project = store.get(args.project_id)
             if not project.video_path:

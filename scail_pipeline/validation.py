@@ -33,6 +33,13 @@ def validate_dimensions(width: int, height: int) -> ValidationReport:
     return ValidationReport(issues=issues)
 
 
+def clamp_temporal_frames(requested: int, available: int) -> int:
+    limit = min(requested, available)
+    if limit < 1:
+        raise ValueError("at least one video frame is required")
+    return 1 + 4 * ((limit - 1) // 4)
+
+
 def _exists(path: str | None) -> bool:
     return bool(path and Path(path).is_file())
 
@@ -142,6 +149,15 @@ def validate_project(
     check_runtimes: bool = True,
 ) -> ValidationReport:
     issues = list(validate_dimensions(project.generation.target_w, project.generation.target_h).issues)
+    if (project.generation.max_frames - 1) % 4:
+        issues.append(
+            _issue(
+                "max_frames_not_4n_plus_1",
+                "maximum frames must be 1 plus a multiple of 4",
+                True,
+                maximum=project.generation.max_frames,
+            )
+        )
     if check_runtimes:
         issues.extend(_runtime_issues(settings))
     if not _exists(project.reference_path):

@@ -34,6 +34,8 @@ def build_scail_command(project: Project, settings: Settings) -> list[str]:
         raise ValueError("target dimensions must be multiples of 32")
     if generation.steps < 1 or generation.max_frames < 1:
         raise ValueError("steps and maximum frames must be positive")
+    if (generation.max_frames - 1) % 4:
+        raise ValueError("maximum frames must use the SCAIL 4n+1 temporal layout")
     generator = settings.scail_repo / "scripts" / "generate.py"
     if not generator.is_file():
         raise FileNotFoundError(f"SCAIL generator is missing: {generator}")

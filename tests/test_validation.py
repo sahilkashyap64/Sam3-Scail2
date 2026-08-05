@@ -20,6 +20,14 @@ class ValidationTests(unittest.TestCase):
     def test_valid_dimensions_pass(self):
         self.assertFalse(validate_dimensions(832, 480).blocking)
 
+    def test_max_frames_must_match_vae_temporal_stride(self):
+        with tempfile.TemporaryDirectory() as root:
+            settings = Settings(data_root=Path(root) / "projects")
+            project = Project(id="a" * 32, name="Bad frames", mode="single", roles=["subject"])
+            project.generation.max_frames = 64
+            report = validate_project(project, settings, check_runtimes=False)
+        self.assertTrue(any(issue.code == "max_frames_not_4n_plus_1" for issue in report.issues))
+
     def test_missing_inputs_and_runtimes_are_blocking(self):
         with tempfile.TemporaryDirectory() as root:
             settings = Settings(
