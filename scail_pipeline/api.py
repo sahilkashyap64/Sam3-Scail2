@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -22,6 +24,21 @@ from .sam import build_sam_request, verify_sam_result, write_sam_request
 from .scail import build_scail_command, value_after, write_scail_request
 from .store import ProjectStore
 from .validation import clamp_temporal_frames, validate_project
+
+
+GENERATION_FLAGS = {
+    "prompt": "--prompt",
+    "solver": "--sample-solver",
+    "steps": "--sample-steps",
+    "shift": "--sample-shift",
+    "guide_scale": "--sample-guide-scale",
+    "target_w": "--target-w",
+    "target_h": "--target-h",
+    "max_frames": "--max-frames",
+    "segment_len": "--segment-len",
+    "segment_overlap": "--segment-overlap",
+    "seed": "--base-seed",
+}
 
 
 class ProjectCreate(BaseModel):
@@ -62,6 +79,24 @@ def _detail(code: str, message: str, **details: object) -> dict[str, object]:
 
 def _project_dict(project: Project) -> dict[str, Any]:
     return project.to_dict()
+
+
+def _active_generation_payload(job) -> dict[str, object]:
+    settings_payload: dict[str, object] = {}
+    try:
+        request_path = Path(job.command[job.command.index("--request") + 1])
+        command = json.loads(request_path.read_text())["command"]
+        for name, flag in GENERATION_FLAGS.items():
+            raw = value_after(command, flag)
+            if name in {"prompt", "solver"}:
+                settings_payload[name] = raw
+            elif name in {"shift", "guide_scale"}:
+                settings_payload[name] = float(raw)
+            else:
+                settings_payload[name] = int(raw)
+    except (OSError, ValueError, KeyError, IndexError, json.JSONDecodeError):
+        settings_payload = {}
+    return {"active_job": asdict(job), "settings": settings_payload}
 
 
 def _load_role_result(project: Project, target: str, role: str) -> dict[str, object]:
@@ -114,6 +149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store = ProjectStore(settings)
     jobs = JobManager(settings.data_root.parent / "jobs")
+    generation_lock = threading.Lock()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -362,23 +398,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(409, detail=_detail("generation_not_ready", str(error))) from error
 
     @app.post("/api/projects/{project_id}/generate", status_code=202)
-    def generate(project_id: str):
+    def generate(project_id: str, overwrite: bool = False):
         project = get_project(project_id)
         report = validate_project(project, settings)
         warnings = [issue for issue in report.issues if not issue.blocking]
         if report.blocking or (warnings and not project.warnings_acknowledged):
             raise HTTPException(409, detail=_detail("validation_failed", "validation must pass and warnings must be acknowledged", issues=[asdict(i) for i in report.issues]))
         command = build_scail_command(project, settings)
-        request_path = settings.data_root / project.id / "artifacts" / "scail-request.json"
-        write_scail_request(command, request_path, cwd=settings.scail_repo, ffprobe=settings.ffprobe)
         worker = Path(__file__).parent / "workers" / "scail_worker.py"
         output = value_after(command, "--save-file")
-        job = jobs.submit(
-            project.id,
-            "scail",
-            [str(settings.scail_python), str(worker), "--request", str(request_path)],
-            output,
-        )
+        with generation_lock:
+            active = jobs.active(project.id, "scail")
+            if active and not overwrite:
+                raise HTTPException(
+                    409,
+                    detail=_detail(
+                        "active_generation",
+                        "a generation is already active",
+                        **_active_generation_payload(active[0]),
+                    ),
+                )
+            if overwrite:
+                for active_job in active:
+                    jobs.cancel(active_job.id)
+            job_id = uuid.uuid4().hex
+            request_path = (
+                settings.data_root
+                / project.id
+                / "artifacts"
+                / "scail-requests"
+                / f"{job_id}.json"
+            )
+            write_scail_request(
+                command,
+                request_path,
+                cwd=settings.scail_repo,
+                ffprobe=settings.ffprobe,
+            )
+            job = jobs.submit(
+                project.id,
+                "scail",
+                [str(settings.scail_python), str(worker), "--request", str(request_path)],
+                output,
+                job_id=job_id,
+            )
         return asdict(job)
 
     @app.post("/api/projects/{project_id}/acknowledge-warnings")

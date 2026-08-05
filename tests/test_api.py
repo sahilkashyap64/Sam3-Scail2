@@ -1,7 +1,10 @@
+import sys
 import tempfile
+import time
 import unittest
 import warnings
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -13,6 +16,7 @@ from PIL import Image
 from scail_pipeline.api import create_app
 from scail_pipeline.config import Settings
 from scail_pipeline.media import encode_mask_video
+from scail_pipeline.models import ValidationReport
 
 
 class ApiTests(unittest.TestCase):
@@ -23,6 +27,7 @@ class ApiTests(unittest.TestCase):
         self.app = create_app(self.settings)
         self.client_context = TestClient(self.app)
         self.client = self.client_context.__enter__()
+        self.job_worker = Path(__file__).parent / "fixtures" / "job_worker.py"
         self.reference = self.root / "reference.png"
         Image.new("RGB", (64, 32), "navy").save(self.reference)
         frames = self.root / "video-frames"
@@ -40,6 +45,99 @@ class ApiTests(unittest.TestCase):
         response = self.client.post("/api/projects", json={"name": "BJJ", "mode": mode})
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
+
+    def wait_until(self, predicate, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.01)
+        self.fail("condition did not become true")
+
+    def generation_command(self, output: Path):
+        return [
+            "python",
+            "generate.py",
+            "--prompt",
+            "anime person",
+            "--sample-solver",
+            "dpm++",
+            "--sample-steps",
+            "16",
+            "--sample-shift",
+            "5.0",
+            "--sample-guide-scale",
+            "5.0",
+            "--target-w",
+            "480",
+            "--target-h",
+            "832",
+            "--max-frames",
+            "61",
+            "--segment-len",
+            "81",
+            "--segment-overlap",
+            "5",
+            "--base-seed",
+            "42",
+            "--save-file",
+            str(output),
+        ]
+
+    def test_generate_rejects_duplicate_with_active_job_and_settings(self):
+        project = self.create_project()
+        jobs = self.app.state.jobs
+        blocker = jobs.submit(
+            "blocker",
+            "sam",
+            [sys.executable, str(self.job_worker), "--delay", "10"],
+        )
+        self.wait_until(lambda: jobs.get(blocker.id).status == "running")
+        command = self.generation_command(self.root / "output.mp4")
+        with patch(
+            "scail_pipeline.api.validate_project", return_value=ValidationReport()
+        ), patch("scail_pipeline.api.build_scail_command", return_value=command):
+            first = self.client.post(f"/api/projects/{project['id']}/generate")
+            second = self.client.post(f"/api/projects/{project['id']}/generate")
+
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(second.status_code, 409)
+        detail = second.json()["detail"]
+        self.assertEqual(detail["code"], "active_generation")
+        self.assertEqual(detail["details"]["active_job"]["id"], first.json()["id"])
+        self.assertEqual(detail["details"]["settings"]["target_w"], 480)
+        self.assertEqual(len(jobs.active(project["id"], "scail")), 1)
+        request_path = Path(first.json()["command"][-1])
+        self.assertEqual(request_path.stem, first.json()["id"])
+        self.assertTrue(request_path.is_file())
+
+    def test_generate_overwrite_replaces_only_same_project_scail_jobs(self):
+        project = self.create_project()
+        jobs = self.app.state.jobs
+        blocker = jobs.submit(
+            "blocker",
+            "sam",
+            [sys.executable, str(self.job_worker), "--delay", "10"],
+        )
+        self.wait_until(lambda: jobs.get(blocker.id).status == "running")
+        command = self.generation_command(self.root / "output.mp4")
+        with patch(
+            "scail_pipeline.api.validate_project", return_value=ValidationReport()
+        ), patch("scail_pipeline.api.build_scail_command", return_value=command):
+            old_response = self.client.post(f"/api/projects/{project['id']}/generate")
+            old_scail = old_response.json()
+            sam_job = jobs.submit(project["id"], "sam:video:subject", ["unused"])
+            other_scail = jobs.submit("other", "scail", ["unused"])
+            replacement = self.client.post(
+                f"/api/projects/{project['id']}/generate?overwrite=true"
+            )
+
+        self.assertEqual(replacement.status_code, 202, replacement.text)
+        self.assertEqual(jobs.get(old_scail["id"]).status, "cancelled")
+        self.assertEqual(jobs.get(sam_job.id).status, "queued")
+        self.assertEqual(jobs.get(other_scail.id).status, "queued")
+        self.assertEqual(len(jobs.active(project["id"], "scail")), 1)
+        self.assertNotEqual(old_scail["command"][-1], replacement.json()["command"][-1])
 
     def test_create_upload_annotate_and_fetch_frame(self):
         project = self.create_project()
