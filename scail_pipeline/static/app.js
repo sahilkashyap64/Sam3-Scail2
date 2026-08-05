@@ -21,6 +21,57 @@ function log(message, clear = false) {
   output.scrollTop = output.scrollHeight;
 }
 
+function formatDuration(seconds) {
+  if (!Number.isFinite(seconds)) return "unknown";
+  const total = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const remainder = total % 60;
+  if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m ${String(remainder).padStart(2, "0")}s`;
+  if (minutes) return `${minutes}m ${String(remainder).padStart(2, "0")}s`;
+  return `${remainder}s`;
+}
+
+function renderJobTiming(job) {
+  const primary = $("job-timing-primary");
+  const secondary = $("job-timing-secondary");
+  if (!job || job.kind !== "scail" || !job.timing) {
+    primary.textContent = "";
+    secondary.textContent = "";
+    return;
+  }
+  const timing = job.timing;
+  if (job.status === "queued") primary.textContent = "Generation queued";
+  else if (job.status === "running") primary.textContent = `Generating for ${formatDuration(timing.elapsed_seconds)}`;
+  else if (job.status === "succeeded") primary.textContent = `Generation completed in ${formatDuration(timing.elapsed_seconds)}`;
+  else if (job.status === "failed") primary.textContent = `Generation failed after ${formatDuration(timing.elapsed_seconds)}`;
+  else primary.textContent = `Generation cancelled after ${formatDuration(timing.elapsed_seconds)}`;
+
+  const details = [];
+  if (timing.estimated_total_seconds != null) details.push(`Estimated total: ${formatDuration(timing.estimated_total_seconds)}`);
+  if (job.status === "running" && timing.estimated_remaining_seconds != null) {
+    details.push(`Estimated remaining: ${formatDuration(timing.estimated_remaining_seconds)}`);
+  }
+  if (["succeeded", "failed", "cancelled"].includes(job.status)) {
+    details.push(`Active processing: ${formatDuration(timing.active_seconds)}`);
+    details.push(`Stalled / waiting: ${formatDuration(timing.stalled_seconds)}`);
+  }
+  secondary.textContent = details.join(" · ");
+}
+
+async function loadLatestGenerationTiming(projectId) {
+  try {
+    const job = await api(`/api/projects/${projectId}/generations/latest`);
+    if (state.project?.id !== projectId || state.activeJob === job.id) return;
+    renderJobTiming(job);
+    if (["queued", "running"].includes(job.status)) {
+      pollJob(job.id).catch((error) => log(`ERROR: ${error.message}`));
+    }
+  } catch (error) {
+    if (error.detail?.code !== "generation_not_found") throw error;
+  }
+}
+
 async function checkRuntimes() {
   const config = await api("/api/config");
   const ready = config.sam_ready && config.scail_ready && config.weights_ready && config.tokenizer_ready;
@@ -53,6 +104,7 @@ async function refreshProject() {
 
 function setProject(project) {
   state.project = project;
+  renderJobTiming(null);
   $("annotation-step").classList.toggle("disabled", !(project.reference_path && project.video_path));
   $("mask-step").classList.remove("disabled");
   $("generation-step").classList.remove("disabled");
@@ -69,6 +121,7 @@ function setProject(project) {
   }
   if (project.artifacts.preview) $("mask-preview").src = `/api/artifacts/${project.id}/preview?t=${Date.now()}`;
   if (project.artifacts.output) $("output-video").src = `/api/artifacts/${project.id}/output?t=${Date.now()}`;
+  loadLatestGenerationTiming(project.id).catch((error) => log(`ERROR: ${error.message}`));
   loadCanvasImage();
 }
 
@@ -160,6 +213,7 @@ async function pollJob(jobId) {
     const batch = await api(`/api/jobs/${jobId}/events?after=${cursor}`);
     batch.events.forEach((event) => { cursor = event.sequence; if (event.message) log(event.message); if (event.progress != null) $("progress-bar").style.width = `${event.progress * 100}%`; });
     const job = await api(`/api/jobs/${jobId}`);
+    renderJobTiming(job);
     if (["succeeded", "failed", "cancelled"].includes(job.status)) {
       log(`${job.status}: ${job.message}`); state.activeJob = null; $("cancel-job").disabled = true; await refreshProject(); break;
     }

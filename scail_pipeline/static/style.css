@@ -44,6 +44,9 @@ video[src] { display: block; }
 pre { white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow: auto; padding: 12px; background: #07090c; border-radius: 8px; color: #c8d0da; }
 .progress { height: 8px; overflow: hidden; border-radius: 9px; background: #07090c; }
 .progress span { display: block; width: 0; height: 100%; background: var(--accent); transition: width .2s ease; }
+.job-timing { min-height: 54px; margin: 13px 0 4px; }
+.job-timing-primary { color: var(--text); font-size: 19px; font-weight: 900; }
+.job-timing-secondary { margin-top: 4px; color: var(--muted); font-size: 13px; }
 .issue { margin: 8px 0; padding: 10px; border-left: 3px solid #e6b94a; background: #211b0d; }
 .issue.blocking { border-color: var(--danger); background: #291111; }
 @media (max-width: 720px) { header { align-items: start; flex-direction: column; } .panel { grid-template-columns: 1fr; } .step { width: 34px; height: 34px; } }

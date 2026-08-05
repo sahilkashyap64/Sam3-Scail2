@@ -44,6 +44,26 @@ class StaticUiTests(unittest.TestCase):
         ]:
             self.assertIn(token, script)
 
+    def test_ui_displays_live_and_completed_generation_timing(self):
+        html = Path("scail_pipeline/static/index.html").read_text()
+        script = Path("scail_pipeline/static/app.js").read_text()
+        style = Path("scail_pipeline/static/style.css").read_text()
+        for control in ["job-timing-primary", "job-timing-secondary"]:
+            self.assertIn(f'id="{control}"', html)
+        for token in [
+            "formatDuration",
+            "renderJobTiming",
+            "Generating for",
+            "Generation completed in",
+            "Estimated total",
+            "Active processing",
+            "Stalled / waiting",
+            "/generations/latest",
+            "generation_not_found",
+        ]:
+            self.assertIn(token, script)
+        self.assertIn(".job-timing-primary", style)
+
 
 if __name__ == "__main__":
     unittest.main()
