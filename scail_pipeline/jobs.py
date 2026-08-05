@@ -37,13 +37,15 @@ class JobManager:
         kind: str,
         command: list[str],
         expected_artifact: str | Path | None = None,
+        *,
+        job_id: str | None = None,
     ) -> JobRecord:
         if self._closed:
             raise RuntimeError("job manager is closed")
         if not command:
             raise ValueError("job command cannot be empty")
         job = JobRecord(
-            id=uuid.uuid4().hex,
+            id=job_id or uuid.uuid4().hex,
             project_id=project_id,
             kind=kind,
             command=[str(value) for value in command],
@@ -52,6 +54,8 @@ class JobManager:
             else None,
         )
         with self._lock:
+            if job.id in self._jobs:
+                raise ValueError(f"job already exists: {job.id}")
             self._jobs[job.id] = job
             self._events[job.id] = []
             self._persist(job)
@@ -64,6 +68,20 @@ class JobManager:
                 return copy.deepcopy(self._jobs[job_id])
             except KeyError as error:
                 raise KeyError(f"job not found: {job_id}") from error
+
+    def active(self, project_id: str, kind: str) -> list[JobRecord]:
+        with self._lock:
+            matches = [
+                copy.deepcopy(job)
+                for job in self._jobs.values()
+                if job.project_id == project_id
+                and job.kind == kind
+                and job.status not in TERMINAL_STATES
+            ]
+        return sorted(
+            matches,
+            key=lambda job: (0 if job.status == "running" else 1, job.created_at, job.id),
+        )
 
     def events(self, job_id: str, after: int = 0) -> list[dict[str, object]]:
         with self._lock:

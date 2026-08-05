@@ -36,6 +36,24 @@ class JobManagerTests(unittest.TestCase):
         self.wait_until(lambda: self.manager.get(second.id).status == "succeeded")
         self.assertEqual(self.manager.get(first.id).status, "succeeded")
 
+    def test_active_filters_project_and_kind_with_running_first(self):
+        running = self.manager.submit("p", "scail", self.command(delay=2.0))
+        queued = self.manager.submit("p", "scail", self.command(delay=2.0))
+        self.manager.submit("p", "sam:video:subject", self.command(delay=2.0))
+        self.manager.submit("other", "scail", self.command(delay=2.0))
+        self.wait_until(lambda: self.manager.get(running.id).status == "running")
+
+        active = self.manager.active("p", "scail")
+
+        self.assertEqual([job.id for job in active], [running.id, queued.id])
+
+    def test_submit_accepts_reserved_job_id(self):
+        job = self.manager.submit("p", "scail", self.command(), job_id="reserved")
+        self.assertEqual(job.id, "reserved")
+        self.assertTrue(
+            (Path(self.tempdir.name) / "jobs" / "reserved" / "job.json").is_file()
+        )
+
     def test_cancel_running_job_records_cancelled(self):
         job = self.manager.submit("p", "sam", self.command(delay=2.0))
         self.wait_until(lambda: self.manager.get(job.id).status == "running")
