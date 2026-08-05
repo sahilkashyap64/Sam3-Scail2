@@ -23,6 +23,7 @@ from .models import Annotation, GenerationSettings, Project
 from .sam import build_sam_request, verify_sam_result, write_sam_request
 from .scail import build_scail_command, value_after, write_scail_request
 from .store import ProjectStore
+from .timing import estimate_generation
 from .validation import clamp_temporal_frames, validate_project
 
 
@@ -81,11 +82,23 @@ def _project_dict(project: Project) -> dict[str, Any]:
     return project.to_dict()
 
 
-def _active_generation_payload(job) -> dict[str, object]:
-    settings_payload: dict[str, object] = {}
+def _job_generation_command(job) -> list[str] | None:
     try:
         request_path = Path(job.command[job.command.index("--request") + 1])
         command = json.loads(request_path.read_text())["command"]
+        if not isinstance(command, list):
+            return None
+        return [str(value) for value in command]
+    except (OSError, ValueError, KeyError, IndexError, json.JSONDecodeError):
+        return None
+
+
+def _active_generation_payload(job, timing: dict[str, object] | None = None) -> dict[str, object]:
+    settings_payload: dict[str, object] = {}
+    command = _job_generation_command(job)
+    try:
+        if command is None:
+            raise ValueError("generation command is unavailable")
         for name, flag in GENERATION_FLAGS.items():
             raw = value_after(command, flag)
             if name in {"prompt", "solver"}:
@@ -96,7 +109,10 @@ def _active_generation_payload(job) -> dict[str, object]:
                 settings_payload[name] = int(raw)
     except (OSError, ValueError, KeyError, IndexError, json.JSONDecodeError):
         settings_payload = {}
-    return {"active_job": asdict(job), "settings": settings_payload}
+    job_payload = asdict(job)
+    if timing is not None:
+        job_payload["timing"] = timing
+    return {"active_job": job_payload, "settings": settings_payload}
 
 
 def _load_role_result(project: Project, target: str, role: str) -> dict[str, object]:
@@ -184,6 +200,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 project.artifacts["output"] = job.expected_artifact
                 store.save(project)
         return job
+
+    def job_payload(job) -> dict[str, object]:
+        payload = asdict(job)
+        payload["timing"] = jobs.timing(job.id)
+        return payload
 
     @app.get("/api/health")
     def health():
@@ -415,7 +436,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     detail=_detail(
                         "active_generation",
                         "a generation is already active",
-                        **_active_generation_payload(active[0]),
+                        **_active_generation_payload(active[0], jobs.timing(active[0].id)),
                     ),
                 )
             if overwrite:
@@ -435,14 +456,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 cwd=settings.scail_repo,
                 ffprobe=settings.ffprobe,
             )
+            history: list[tuple[list[str], float]] = []
+            for completed in jobs.records(kind="scail", statuses={"succeeded"}):
+                historical_command = _job_generation_command(completed)
+                active_seconds = jobs.timing(completed.id)["active_seconds"]
+                if historical_command is not None and isinstance(active_seconds, (int, float)):
+                    history.append((historical_command, float(active_seconds)))
+            estimate, sample_count = estimate_generation(command, history)
+            initial_events = []
+            if estimate is not None:
+                initial_events.append(
+                    {
+                        "type": "timing",
+                        "message": "generation estimate ready",
+                        "estimated_total_seconds": estimate,
+                        "history_samples": sample_count,
+                    }
+                )
             job = jobs.submit(
                 project.id,
                 "scail",
                 [str(settings.scail_python), str(worker), "--request", str(request_path)],
                 output,
                 job_id=job_id,
+                initial_events=initial_events,
             )
-        return asdict(job)
+        return job_payload(job)
+
+    @app.get("/api/projects/{project_id}/generations/latest")
+    def latest_generation(project_id: str):
+        get_project(project_id)
+        records = jobs.records(project_id=project_id, kind="scail")
+        if not records:
+            raise HTTPException(
+                404,
+                detail=_detail("generation_not_found", "no generation job was found"),
+            )
+        return job_payload(records[-1])
 
     @app.post("/api/projects/{project_id}/acknowledge-warnings")
     def acknowledge_warnings(project_id: str):
@@ -452,7 +502,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/jobs/{job_id}")
     def job_detail(job_id: str):
-        return asdict(finalize_job(job_id))
+        return job_payload(finalize_job(job_id))
 
     @app.get("/api/jobs/{job_id}/events")
     def job_events(job_id: str, after: int = 0):
@@ -466,7 +516,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/jobs/{job_id}/cancel")
     def cancel_job(job_id: str):
         try:
-            return asdict(jobs.cancel(job_id))
+            return job_payload(jobs.cancel(job_id))
         except KeyError as error:
             raise HTTPException(404, detail=_detail("job_not_found", str(error))) from error
 

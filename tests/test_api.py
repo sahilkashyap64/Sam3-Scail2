@@ -1,4 +1,5 @@
 import sys
+import json
 import tempfile
 import time
 import unittest
@@ -138,6 +139,62 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(jobs.get(other_scail.id).status, "queued")
         self.assertEqual(len(jobs.active(project["id"], "scail")), 1)
         self.assertNotEqual(old_scail["command"][-1], replacement.json()["command"][-1])
+
+    def test_job_detail_includes_timing(self):
+        jobs = self.app.state.jobs
+        job = jobs.submit(
+            "project",
+            "sam",
+            [sys.executable, str(self.job_worker), "--delay", "10"],
+        )
+        self.wait_until(lambda: jobs.get(job.id).status == "running")
+
+        payload = self.client.get(f"/api/jobs/{job.id}").json()
+
+        self.assertIn("timing", payload)
+        self.assertGreaterEqual(payload["timing"]["elapsed_seconds"], 0)
+
+    def test_latest_generation_returns_newest_project_scail_job(self):
+        project = self.create_project()
+        jobs = self.app.state.jobs
+        older = jobs.submit(project["id"], "scail", [sys.executable, str(self.job_worker)])
+        newer = jobs.submit(project["id"], "scail", [sys.executable, str(self.job_worker)])
+        self.wait_until(lambda: jobs.get(newer.id).status == "succeeded")
+
+        response = self.client.get(f"/api/projects/{project['id']}/generations/latest")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["id"], newer.id)
+        self.assertIn("timing", response.json())
+
+    def test_generate_uses_completed_history_for_initial_estimate(self):
+        project = self.create_project()
+        jobs = self.app.state.jobs
+        history_request = self.root / "history-request.json"
+        history_request.write_text(json.dumps({"command": self.generation_command(self.root / "old.mp4")}))
+        historical = jobs.submit(
+            project["id"],
+            "scail",
+            [sys.executable, str(self.job_worker), "--request", str(history_request)],
+        )
+        self.wait_until(lambda: jobs.get(historical.id).status == "succeeded")
+        blocker = jobs.submit(
+            "blocker",
+            "sam",
+            [sys.executable, str(self.job_worker), "--delay", "10"],
+        )
+        self.wait_until(lambda: jobs.get(blocker.id).status == "running")
+        command = self.generation_command(self.root / "output.mp4")
+
+        with patch(
+            "scail_pipeline.api.validate_project", return_value=ValidationReport()
+        ), patch("scail_pipeline.api.build_scail_command", return_value=command):
+            response = self.client.post(f"/api/projects/{project['id']}/generate")
+
+        self.assertEqual(response.status_code, 202, response.text)
+        timing = response.json()["timing"]
+        self.assertGreater(timing["estimated_total_seconds"], 0)
+        self.assertEqual(timing["history_samples"], 1)
 
     def test_create_upload_annotate_and_fetch_frame(self):
         project = self.create_project()
