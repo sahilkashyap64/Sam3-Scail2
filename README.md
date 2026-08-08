@@ -62,6 +62,15 @@ python -m pip install -e .
 For development and unit tests, this repo's `.venv` is enough. For real model
 runs, point the app at the SAM3 and SCAIL-MLX environments described below.
 
+## Demo assets
+
+The repository includes a small demo input set under [demo/](demo/):
+
+- [demo/robot dancing.png](<demo/robot dancing.png>) — reference image.
+- [demo/480p.mp4](demo/480p.mp4) — driving video.
+
+Use these files for a first UI smoke test before trying larger custom inputs.
+
 ## Runtime configuration
 
 The app has local defaults for the original development machine:
@@ -119,19 +128,37 @@ works:
 
 ## Web workflow
 
-1. Create a one-subject or two-fighter project.
-2. Upload the finished anime reference image.
-3. Upload the original driving video.
-4. Select the subject on the reference image with a box or positive click.
-5. Run reference tracking for each role.
-6. Switch to the driving video.
-7. Select each role on a clear video frame.
-8. Run video tracking for each role.
-9. Inspect frames. On a bad frame, add positive or negative correction clicks
-   and retrack only that role.
-10. Compose masks, build the preview, and validate.
-11. Choose output resolution, prompt, solver, steps, frames, and seed.
-12. Generate the video.
+1. Create a project.
+   - Enter a project name.
+   - Choose `One subject` or `Two fighters`.
+   - Press **Create**.
+2. Upload inputs.
+   - Upload the reference image.
+   - Upload the driving video.
+   - For the included demo, use `demo/robot dancing.png` as the reference and
+     `demo/480p.mp4` as the driving video.
+3. Select and track the subject.
+   - Keep the target set to **Reference image**.
+   - Draw a box around the subject in the reference image.
+   - Press **Run / retrack selected role**.
+   - Switch the target to **Driving video**.
+   - Draw a box around the subject in the video frame.
+   - Press **Run / retrack selected role** again.
+   - Watch the job log for `SAM3 masks ready`.
+4. Build and validate masks.
+   - Press **Compose masks**.
+   - Press **Build preview**.
+   - Press **Validate**.
+   - Check the logs and validation panel before generation.
+5. Generate a video.
+   - For a first run, use the smallest preset resolution, `640 × 384`.
+   - Set the prompt, solver, steps, frame count, and seed.
+   - Press **Generate video**.
+   - Estimated time, elapsed time, and completed timing appear near the job
+     logs.
+
+For two-fighter projects, repeat the reference and video box/tracking steps for
+each role before composing masks.
 
 Reference and video tracking are separate required steps. A successful
 reference job creates `reference_role_<role>` artifacts only. Video composition
