@@ -1,6 +1,7 @@
 # SAM3 → SCAIL-MLX
 
-Local Apple-silicon pipeline for:
+Local Apple Silicon pipeline for preparing SAM3 masks and running SCAIL-MLX
+video generation:
 
 ```text
 anime reference image + original driving video
@@ -10,24 +11,111 @@ anime reference image + original driving video
               SCAIL-MLX animation
 ```
 
-It keeps SAM3/Torch and SCAIL/MLX in separate processes. The default paths
-already point at:
+This repository is the orchestration app. It does not vendor SAM3, SCAIL-MLX,
+model weights, generated videos, masks, or project data.
 
-- `/Users/kashyap/AI/sam3`
-- `/Users/kashyap/AI/scail-2-mlx`
-- `/Users/kashyap/AI/scail-2-mlx/weights/mlx`
-- `/Users/kashyap/AI/scail-2-mlx/weights/umt5-tokenizer`
+## Project status
+
+- Built for local macOS / Apple Silicon workflows.
+- Keeps SAM3/Torch and SCAIL/MLX in separate Python processes so their runtime
+  dependencies do not need to share one environment.
+- Provides both a local web UI and a CLI.
+- Stores generated project data under `data/` by default. That directory should
+  stay out of Git.
+
+## Requirements
+
+Install or prepare these before running real SAM3/SCAIL jobs:
+
+- macOS on Apple Silicon is recommended.
+- Python 3.12 or newer.
+- `ffmpeg` and `ffprobe` available on `PATH`.
+- A working SAM3 checkout with its own Python environment.
+- A working SCAIL-MLX checkout with its own Python environment.
+- SCAIL-MLX weights directory.
+- SCAIL tokenizer directory.
+- A browser for the web UI.
+
+The app's Python package dependencies are:
+
+- `fastapi`
+- `uvicorn`
+- `numpy`
+- `Pillow`
+- `python-multipart`
+
+They are declared in [pyproject.toml](pyproject.toml).
+
+## Repository setup
+
+From a fresh clone:
+
+```bash
+git clone <this-repo-url>
+cd Sam3-Scail2
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e .
+```
+
+For development and unit tests, this repo's `.venv` is enough. For real model
+runs, point the app at the SAM3 and SCAIL-MLX environments described below.
+
+## Runtime configuration
+
+The app has local defaults for the original development machine:
+
+```text
+SAM3 repo:        /Users/kashyap/AI/sam3
+SAM3 Python:      /Users/kashyap/AI/sam3/.venv/bin/python
+SCAIL-MLX repo:   /Users/kashyap/AI/scail-2-mlx
+SCAIL Python:     /Users/kashyap/AI/scail-2-mlx/.venv/bin/python
+SCAIL weights:    /Users/kashyap/AI/scail-2-mlx/weights/mlx
+SCAIL tokenizer:  /Users/kashyap/AI/scail-2-mlx/weights/umt5-tokenizer
+```
+
+Override those paths with environment variables:
+
+```bash
+export SAM3_SCAIL_DATA_ROOT="$PWD/data/projects"
+export SAM3_REPO="/absolute/path/to/sam3"
+export SAM3_PYTHON="/absolute/path/to/sam3/.venv/bin/python"
+export SCAIL_REPO="/absolute/path/to/scail-2-mlx"
+export SCAIL_PYTHON="/absolute/path/to/scail-2-mlx/.venv/bin/python"
+export SCAIL_WEIGHTS_DIR="/absolute/path/to/scail-2-mlx/weights/mlx"
+export SCAIL_TOKENIZER_DIR="/absolute/path/to/scail-2-mlx/weights/umt5-tokenizer"
+export FFMPEG="ffmpeg"
+export FFPROBE="ffprobe"
+```
+
+Check the configured runtimes:
+
+```bash
+python -m scail_pipeline --json doctor
+```
+
+The same command can also be run with the SCAIL Python if that is the
+environment you use to launch the app:
+
+```bash
+/absolute/path/to/scail-2-mlx/.venv/bin/python -m scail_pipeline --json doctor
+```
 
 ## Start the web UI
 
-From this directory:
-
 ```bash
-/Users/kashyap/AI/scail-2-mlx/.venv/bin/python -m scail_pipeline doctor
-/Users/kashyap/AI/scail-2-mlx/.venv/bin/python -m scail_pipeline serve --host 127.0.0.1 --port 8000
+python -m scail_pipeline serve --host 127.0.0.1 --port 8000
 ```
 
 Open <http://127.0.0.1:8000>.
+
+If the app package is installed into the SCAIL-MLX environment, this form also
+works:
+
+```bash
+/absolute/path/to/scail-2-mlx/.venv/bin/python -m scail_pipeline serve --host 127.0.0.1 --port 8000
+```
 
 ## Web workflow
 
@@ -36,13 +124,18 @@ Open <http://127.0.0.1:8000>.
 3. Upload the original driving video.
 4. Select the subject on the reference image with a box or positive click.
 5. Run reference tracking for each role.
-6. Switch to the driving video. Select each role on a clear frame.
-7. Run video tracking for each role.
-8. Inspect frames. On a bad frame, add positive or negative correction clicks
+6. Switch to the driving video.
+7. Select each role on a clear video frame.
+8. Run video tracking for each role.
+9. Inspect frames. On a bad frame, add positive or negative correction clicks
    and retrack only that role.
-9. Compose masks, build the preview, and validate.
-10. Choose output resolution, prompt, solver, steps, frames, and seed.
-11. Generate the video.
+10. Compose masks, build the preview, and validate.
+11. Choose output resolution, prompt, solver, steps, frames, and seed.
+12. Generate the video.
+
+Reference and video tracking are separate required steps. A successful
+reference job creates `reference_role_<role>` artifacts only. Video composition
+requires `video_role_<role>` artifacts.
 
 If a SCAIL generation is already queued or running, **Generate video** shows
 that job's saved settings. Keep it to reconnect to its logs, or explicitly
@@ -80,7 +173,7 @@ Mask colors are fixed:
 The video mask is encoded with lossless H.264 settings and `yuv444p`. The
 browser preview is a separate `yuv420p` file.
 
-## Resolution
+## Resolution and frame settings
 
 Width and height must both be multiples of 32. Included presets:
 
@@ -91,13 +184,30 @@ Width and height must both be multiples of 32. Included presets:
 Custom multiples of 32 work too. SCAIL applies the same center-crop operation
 to the reference, reference mask, driving video, and driving mask.
 
+The maximum frame count must use SCAIL's `4n + 1` temporal layout, for example:
+
+- `1`
+- `33`
+- `65`
+- `81`
+
 ## CLI
+
+Set a convenient Python variable first:
+
+```bash
+PY=python
+```
+
+Or, if you run this app from the SCAIL-MLX virtual environment:
+
+```bash
+PY=/absolute/path/to/scail-2-mlx/.venv/bin/python
+```
 
 Create a project with both inputs:
 
 ```bash
-PY=/Users/kashyap/AI/scail-2-mlx/.venv/bin/python
-
 $PY -m scail_pipeline --json create "BJJ anime" \
   --mode two \
   --reference /absolute/path/anime-reference.png \
@@ -186,28 +296,80 @@ project.json     settings, annotations, and artifact registry
 
 Jobs live in `data/jobs/`. Generated data is ignored by Git.
 
-## Configuration
+Do not commit:
 
-Override defaults with environment variables:
+- `data/`
+- model weights
+- uploaded videos or reference images
+- generated masks, previews, or output videos
+- machine-specific virtual environments
 
-```text
-SAM3_SCAIL_DATA_ROOT
-SAM3_REPO
-SAM3_PYTHON
-SCAIL_REPO
-SCAIL_PYTHON
-SCAIL_WEIGHTS_DIR
-SCAIL_TOKENIZER_DIR
-FFMPEG
-FFPROBE
+## Testing
+
+Fast local verification, no model weights required:
+
+```bash
+python -m unittest discover -s tests -v
+python -m compileall -q scail_pipeline tests
 ```
 
-Run `python -m scail_pipeline --json doctor` after changing paths.
+Runtime smoke check:
+
+```bash
+python -m scail_pipeline --json doctor
+```
+
+Manual integration check with real SAM3 and SCAIL-MLX assets:
+
+1. Start the web UI.
+2. Create a small one-subject project.
+3. Upload a reference image and short driving video.
+4. Track the reference subject.
+5. Switch to the driving video and track the video subject.
+6. Compose masks.
+7. Build preview.
+8. Validate.
+9. Generate a short clip, for example `33` or `65` frames.
+
+Expected validation outcome:
+
+- Blocking errors must be fixed before generation.
+- Non-blocking warnings can be reviewed and acknowledged in the web UI.
+
+## GitHub branch checklist
+
+Before pushing or opening a PR:
+
+```bash
+git status --short
+python -m unittest discover -s tests -v
+python -m compileall -q scail_pipeline tests
+python -m scail_pipeline --json doctor
+```
+
+Confirm the diff does not include generated assets:
+
+```bash
+git diff --stat
+git status --ignored --short
+```
+
+Recommended commit style:
+
+```bash
+git add README.md
+git commit -m "docs: prepare SAM3 SCAIL pipeline for GitHub"
+git push origin feature/sam3-scail-pipeline
+```
 
 ## Troubleshooting
 
+- Runtime path missing in the web UI: run `python -m scail_pipeline --json doctor`
+  and fix the missing path or executable.
 - SAM3 checkpoint errors: confirm Hugging Face access and that SAM3 can build
-  its video predictor in `/Users/kashyap/AI/sam3/.venv`.
+  its video predictor in the configured SAM3 virtual environment.
+- `SAM3 masks ready` followed by `video mask is missing`: confirm you tracked
+  the driving video target, not only the reference image target.
 - Empty mask: use a tighter box or a positive click inside the person.
 - Wrong limbs or identity: move to the first bad frame, add positive/negative
   clicks, and retrack that role.
@@ -217,10 +379,3 @@ Run `python -m scail_pipeline --json doctor` after changing paths.
   SCAIL. This app already runs its own heavy jobs one at a time.
 - SCAIL is slow: the existing MLX port reports about 51 minutes for a 65-frame
   832×480, 16-step clip on its documented M5 Max setup.
-
-## Tests
-
-```bash
-/Users/kashyap/AI/scail-2-mlx/.venv/bin/python -m unittest discover -s tests -v
-/Users/kashyap/AI/scail-2-mlx/.venv/bin/python -m compileall -q scail_pipeline tests
-```
